@@ -1,0 +1,557 @@
+# Vulnerable Code Patterns
+# Use these regex patterns to detect security vulnerabilities
+# Claude Code should scan source files against these patterns
+
+version: "1.0"
+last_updated: "2024-01-01"
+
+patterns:
+
+  # ============================================================
+  # SQL INJECTION
+  # ============================================================
+  sql_injection:
+    - id: SQL001
+      name: "String concatenation in SQL query"
+      severity: CRITICAL
+      cvss: 9.8
+      cwe: CWE-89
+      owasp: "A03:2021"
+      languages: [javascript, typescript, python, java, php, ruby, go]
+      patterns:
+        - 'query\s*\(\s*[`"'']SELECT.*\$\{.*\}'
+        - 'query\s*\(\s*[`"''].*WHERE.*[''"]?\s*\+\s*'
+        - 'execute\s*\(\s*f[''"]SELECT'
+        - 'execute\s*\(\s*[''"]SELECT.*%s'
+        - 'raw\s*\(\s*[`"'']SELECT.*\+.*[`"'']\s*\)'
+        - 'executeQuery\s*\(\s*[''"]SELECT.*\+.*[''"]'
+      example_vulnerable: |
+        // JavaScript - VULNERABLE
+        const query = `SELECT * FROM users WHERE id = ${userId}`;
+        db.query(query);
+
+        # Python - VULNERABLE
+        cursor.execute(f"SELECT * FROM users WHERE id = {user_id}")
+        cursor.execute("SELECT * FROM users WHERE name = '%s'" % name)
+      example_secure: |
+        // JavaScript - SECURE
+        db.query('SELECT * FROM users WHERE id = $1', [userId]);
+
+        # Python - SECURE
+        cursor.execute("SELECT * FROM users WHERE id = %s", (user_id,))
+      remediation: "Use parameterized queries or prepared statements. Never concatenate user input into SQL strings."
+
+    - id: SQL002
+      name: "Dynamic table/column name without validation"
+      severity: HIGH
+      cvss: 8.5
+      cwe: CWE-89
+      languages: [javascript, typescript, python]
+      patterns:
+        - 'FROM\s+\$\{.*\}'
+        - 'FROM\s+[''"]?\s*\+\s*\w+'
+        - 'ORDER\s+BY\s+\$\{.*\}'
+        - 'f[''"].*FROM\s+\{[^}]+\}'
+      example_vulnerable: |
+        const query = `SELECT * FROM ${tableName}`;
+      remediation: "Validate table/column names against an allowlist of known values."
+
+  # ============================================================
+  # NOSQL INJECTION
+  # ============================================================
+  nosql_injection:
+    - id: NOSQL001
+      name: "Unsanitized MongoDB query object"
+      severity: CRITICAL
+      cvss: 9.1
+      cwe: CWE-943
+      languages: [javascript, typescript]
+      patterns:
+        - 'find\s*\(\s*\{\s*\w+:\s*req\.(body|query|params)\.\w+\s*\}'
+        - 'findOne\s*\(\s*\{\s*\w+:\s*req\.(body|query|params)\.\w+\s*,\s*\w+:\s*req\.'
+        - 'updateOne\s*\(\s*\{\s*\w+:\s*req\.'
+        - '\$where.*req\.(body|query|params)'
+      example_vulnerable: |
+        // VULNERABLE - Operator injection possible
+        const user = await User.findOne({
+          username: req.body.username,
+          password: req.body.password  // Attacker sends: { "$gt": "" }
+        });
+      example_secure: |
+        // SECURE - Explicitly convert to string
+        const user = await User.findOne({
+          username: String(req.body.username),
+          password: await bcrypt.compare(req.body.password, user.passwordHash)
+        });
+      remediation: "Sanitize input to remove MongoDB operators ($gt, $ne, etc.) or explicitly cast to expected types."
+
+  # ============================================================
+  # COMMAND INJECTION
+  # ============================================================
+  command_injection:
+    - id: CMD001
+      name: "Shell command with user input"
+      severity: CRITICAL
+      cvss: 9.8
+      cwe: CWE-78
+      owasp: "A03:2021"
+      languages: [javascript, typescript, python, ruby, php]
+      patterns:
+        - 'exec\s*\(\s*[`"''].*\$\{.*\}'
+        - 'exec\s*\(\s*[''"].*\+.*req\.'
+        - 'execSync\s*\(\s*[`"''].*\$\{'
+        - 'system\s*\(\s*[''"].*\+.*\$'
+        - 'subprocess\.call\s*\(\s*f[''"]'
+        - 'subprocess\.(run|call|Popen)\s*\(\s*[''"].*%'
+        - 'os\.system\s*\(\s*f?[''"].*\{'
+        - 'shell_exec\s*\(\s*\$'
+        - '`.*\$\{.*\}`'
+      example_vulnerable: |
+        // JavaScript - VULNERABLE
+        exec(`ls -la ${userInput}`);
+        exec('grep ' + searchTerm + ' file.txt');
+
+        # Python - VULNERABLE
+        os.system(f"ping {host}")
+        subprocess.call("ls " + user_dir, shell=True)
+      example_secure: |
+        // JavaScript - SECURE (use execFile, no shell)
+        execFile('ls', ['-la', userInput]);
+
+        # Python - SECURE
+        subprocess.run(['ping', '-c', '4', host], shell=False)
+      remediation: "Use execFile/spawn instead of exec. Pass arguments as arrays, not strings. Avoid shell=True in Python."
+
+    - id: CMD002
+      name: "Eval with user input"
+      severity: CRITICAL
+      cvss: 10.0
+      cwe: CWE-94
+      languages: [javascript, typescript, python, php]
+      patterns:
+        - 'eval\s*\(\s*req\.'
+        - 'eval\s*\(\s*\w+\s*\+\s*'
+        - 'new\s+Function\s*\(\s*req\.'
+        - 'setTimeout\s*\(\s*req\.'
+        - 'setInterval\s*\(\s*req\.'
+        - 'eval\s*\(\s*input'
+        - 'exec\s*\(\s*compile\s*\('
+      example_vulnerable: |
+        eval(req.body.code);
+        new Function(userInput)();
+        setTimeout(userInput, 1000);
+      remediation: "Never use eval() or similar functions with user input. Use safe alternatives like JSON.parse() for data."
+
+  # ============================================================
+  # HARDCODED SECRETS
+  # ============================================================
+  hardcoded_secrets:
+    - id: SEC001
+      name: "Hardcoded API key"
+      severity: CRITICAL
+      cvss: 9.0
+      cwe: CWE-798
+      languages: [javascript, typescript, python, java, go, ruby, php]
+      patterns:
+        - '(api[_-]?key|apikey)\s*[:=]\s*[''"][a-zA-Z0-9_\-]{20,}[''"]'
+        - '(sk[_-]live[_-]|pk[_-]live[_-])[a-zA-Z0-9]{20,}'
+        - 'AKIA[0-9A-Z]{16}'
+        - '(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36}'
+        - 'xox[baprs]-[0-9]{12}-[0-9]{12}-[a-zA-Z0-9]{24}'
+      example_vulnerable: |
+        const API_KEY = 'sk_live_1234567890abcdef';
+        const awsKey = 'AKIAIOSFODNN7EXAMPLE';
+      remediation: "Store secrets in environment variables or a secret manager. Never commit secrets to version control."
+
+    - id: SEC002
+      name: "Hardcoded password"
+      severity: CRITICAL
+      cvss: 9.0
+      cwe: CWE-798
+      languages: [javascript, typescript, python, java, go, ruby, php]
+      patterns:
+        - '(password|passwd|pwd)\s*[:=]\s*[''"][^''"]{4,}[''"]'
+        - '(db_pass|database_password)\s*[:=]\s*[''"][^''"]+[''"]'
+        - 'mysql://[^:]+:[^@]+@'
+        - 'postgres://[^:]+:[^@]+@'
+        - 'mongodb://[^:]+:[^@]+@'
+      exclude_patterns:
+        - 'password.*example'
+        - 'password.*placeholder'
+        - 'password.*your[_-]?password'
+        - 'process\.env\.'
+      example_vulnerable: |
+        const dbPassword = 'supersecret123';
+        const connectionString = 'mysql://root:password123@localhost/db';
+      remediation: "Use environment variables or secret managers for credentials."
+
+    - id: SEC003
+      name: "Hardcoded JWT secret"
+      severity: CRITICAL
+      cvss: 9.5
+      cwe: CWE-798
+      languages: [javascript, typescript, python]
+      patterns:
+        - '(jwt[_-]?secret|secret[_-]?key)\s*[:=]\s*[''"][^''"]{8,}[''"]'
+        - 'jwt\.sign\s*\([^,]+,\s*[''"][^''"]{8,}[''"]'
+        - 'jsonwebtoken.*secret.*[''"][a-zA-Z0-9]{8,}[''"]'
+      example_vulnerable: |
+        const JWT_SECRET = 'mysupersecretkey';
+        jwt.sign(payload, 'hardcoded-secret');
+      remediation: "Use environment variables for JWT secrets. Use at least 256-bit random keys."
+
+    - id: SEC004
+      name: "Private key in source"
+      severity: CRITICAL
+      cvss: 9.8
+      cwe: CWE-321
+      languages: [all]
+      patterns:
+        - '-----BEGIN (RSA |EC |DSA |OPENSSH |)PRIVATE KEY-----'
+        - '-----BEGIN PGP PRIVATE KEY BLOCK-----'
+      example_vulnerable: |
+        const privateKey = `-----BEGIN RSA PRIVATE KEY-----
+        MIIEowIBAAKCAQEA...
+        -----END RSA PRIVATE KEY-----`;
+      remediation: "Store private keys in secure files with restricted permissions or use a key management service."
+
+  # ============================================================
+  # XSS VULNERABILITIES
+  # ============================================================
+  xss:
+    - id: XSS001
+      name: "innerHTML with user input"
+      severity: HIGH
+      cvss: 7.5
+      cwe: CWE-79
+      owasp: "A03:2021"
+      languages: [javascript, typescript]
+      patterns:
+        - '\.innerHTML\s*=\s*[^;]*\b(req|request|user|data|input|params|query)\b'
+        - '\.innerHTML\s*=\s*[^;]*\$\{'
+        - '\.outerHTML\s*=\s*[^;]*\b(req|request|user|data|input)\b'
+        - 'document\.write\s*\([^)]*\b(req|request|user|data|input)\b'
+        - 'insertAdjacentHTML\s*\([^)]*\b(req|request|user|data|input)\b'
+      example_vulnerable: |
+        element.innerHTML = userInput;
+        document.write(data.content);
+        div.insertAdjacentHTML('beforeend', userData);
+      example_secure: |
+        element.textContent = userInput;
+        // Or use DOMPurify
+        element.innerHTML = DOMPurify.sanitize(userInput);
+      remediation: "Use textContent instead of innerHTML. If HTML is needed, sanitize with DOMPurify."
+
+    - id: XSS002
+      name: "dangerouslySetInnerHTML without sanitization"
+      severity: HIGH
+      cvss: 7.5
+      cwe: CWE-79
+      languages: [javascript, typescript]
+      patterns:
+        - 'dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html:\s*[^}]*\b(props|state|data|user|content)\b'
+        - 'dangerouslySetInnerHTML.*(?!DOMPurify|sanitize)'
+      example_vulnerable: |
+        <div dangerouslySetInnerHTML={{ __html: props.content }} />
+      example_secure: |
+        import DOMPurify from 'dompurify';
+        <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(props.content) }} />
+      remediation: "Always sanitize HTML content with DOMPurify before using dangerouslySetInnerHTML."
+
+    - id: XSS003
+      name: "Unvalidated URL in href/src"
+      severity: MEDIUM
+      cvss: 6.1
+      cwe: CWE-79
+      languages: [javascript, typescript]
+      patterns:
+        - 'href\s*=\s*\{?\s*[^}]*\b(user|data|input|props)\.(url|href|link)'
+        - '<a\s+href\s*=\s*\{[^}]*\}'
+        - '<img\s+src\s*=\s*\{[^}]*user'
+        - '<iframe\s+src\s*=\s*\{[^}]*\}'
+      example_vulnerable: |
+        <a href={userUrl}>Link</a>
+        // userUrl could be: javascript:alert(1)
+      example_secure: |
+        const isValidUrl = (url) => {
+          try {
+            const parsed = new URL(url);
+            return ['http:', 'https:'].includes(parsed.protocol);
+          } catch { return false; }
+        };
+        {isValidUrl(userUrl) && <a href={userUrl}>Link</a>}
+      remediation: "Validate URLs to ensure they use http: or https: protocol."
+
+  # ============================================================
+  # INSECURE CRYPTOGRAPHY
+  # ============================================================
+  insecure_crypto:
+    - id: CRYPTO001
+      name: "Weak hashing algorithm"
+      severity: HIGH
+      cvss: 7.4
+      cwe: CWE-328
+      languages: [javascript, typescript, python, java, go]
+      patterns:
+        - 'createHash\s*\(\s*[''"]md5[''"]'
+        - 'createHash\s*\(\s*[''"]sha1[''"]'
+        - 'hashlib\.md5\s*\('
+        - 'hashlib\.sha1\s*\('
+        - 'MessageDigest\.getInstance\s*\(\s*[''"]MD5[''"]'
+        - 'MessageDigest\.getInstance\s*\(\s*[''"]SHA-1[''"]'
+        - 'md5\.New\s*\(\s*\)'
+        - 'sha1\.New\s*\(\s*\)'
+      exclude_patterns:
+        - 'checksum'
+        - 'cache.*key'
+        - 'etag'
+        - 'fingerprint'
+      example_vulnerable: |
+        const hash = crypto.createHash('md5').update(password).digest('hex');
+        const hash = hashlib.md5(password.encode()).hexdigest()
+      example_secure: |
+        // For passwords, use bcrypt/argon2
+        const hash = await bcrypt.hash(password, 12);
+
+        // For general hashing, use SHA-256+
+        const hash = crypto.createHash('sha256').update(data).digest('hex');
+      remediation: "Use bcrypt/argon2 for passwords. Use SHA-256 or better for other hashing needs."
+
+    - id: CRYPTO002
+      name: "ECB mode encryption"
+      severity: HIGH
+      cvss: 7.0
+      cwe: CWE-327
+      languages: [javascript, typescript, python, java]
+      patterns:
+        - 'aes-\d+-ecb'
+        - 'AES\.MODE_ECB'
+        - 'AES/ECB/'
+        - 'createCipheriv.*ecb'
+      example_vulnerable: |
+        const cipher = crypto.createCipheriv('aes-256-ecb', key, null);
+      example_secure: |
+        const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+      remediation: "Use AES-GCM or AES-CBC with HMAC. Never use ECB mode."
+
+    - id: CRYPTO003
+      name: "Static/predictable IV"
+      severity: HIGH
+      cvss: 7.0
+      cwe: CWE-329
+      languages: [javascript, typescript, python]
+      patterns:
+        - 'iv\s*=\s*Buffer\.(alloc|from)\s*\([^)]*0[^)]*\)'
+        - 'iv\s*=\s*[''"][0]{16,}[''"]'
+        - 'iv\s*=\s*bytes\s*\(\s*16\s*\)'
+        - 'iv\s*=\s*b[''"]\\x00'
+      example_vulnerable: |
+        const iv = Buffer.alloc(16, 0);  // All zeros - PREDICTABLE
+        const iv = '0000000000000000';
+      example_secure: |
+        const iv = crypto.randomBytes(16);
+      remediation: "Always generate cryptographically random IVs for each encryption operation."
+
+    - id: CRYPTO004
+      name: "Insecure random number generation"
+      severity: MEDIUM
+      cvss: 5.9
+      cwe: CWE-330
+      languages: [javascript, typescript, python]
+      patterns:
+        - 'Math\.random\s*\(\s*\)'
+        - 'random\.random\s*\(\s*\)'
+        - 'random\.randint\s*\('
+      context_required:
+        - 'token'
+        - 'secret'
+        - 'password'
+        - 'key'
+        - 'salt'
+        - 'nonce'
+      example_vulnerable: |
+        const token = Math.random().toString(36);
+        const resetToken = random.randint(100000, 999999)
+      example_secure: |
+        const token = crypto.randomBytes(32).toString('hex');
+        import secrets
+        reset_token = secrets.token_hex(32)
+      remediation: "Use crypto.randomBytes() or secrets module for security-sensitive random values."
+
+  # ============================================================
+  # PATH TRAVERSAL
+  # ============================================================
+  path_traversal:
+    - id: PATH001
+      name: "Path traversal in file operations"
+      severity: HIGH
+      cvss: 7.5
+      cwe: CWE-22
+      languages: [javascript, typescript, python, php]
+      patterns:
+        - 'readFile\s*\(\s*[^,)]*req\.(params|query|body)\.'
+        - 'readFileSync\s*\(\s*[^,)]*req\.'
+        - 'sendFile\s*\(\s*[^,)]*req\.'
+        - 'createReadStream\s*\(\s*[^)]*req\.'
+        - 'open\s*\(\s*f?[''"].*\{[^}]*\}'
+        - 'include\s*\(\s*\$_(GET|POST|REQUEST)'
+        - 'file_get_contents\s*\(\s*\$'
+      example_vulnerable: |
+        // JavaScript
+        app.get('/files/:name', (req, res) => {
+          res.sendFile('/uploads/' + req.params.name);
+        });
+        // Attacker: /files/../../../etc/passwd
+
+        # Python
+        with open(f'/uploads/{filename}') as f:
+            return f.read()
+      example_secure: |
+        const path = require('path');
+        const safePath = path.join('/uploads', path.basename(req.params.name));
+        if (!safePath.startsWith('/uploads/')) {
+          return res.status(400).send('Invalid path');
+        }
+        res.sendFile(safePath);
+      remediation: "Use path.basename() and verify the resolved path starts with the intended directory."
+
+  # ============================================================
+  # AUTHENTICATION/AUTHORIZATION FLAWS
+  # ============================================================
+  auth_flaws:
+    - id: AUTH001
+      name: "JWT without algorithm verification"
+      severity: CRITICAL
+      cvss: 9.1
+      cwe: CWE-347
+      languages: [javascript, typescript, python]
+      patterns:
+        - 'jwt\.verify\s*\(\s*[^,]+\s*,\s*[^,]+\s*\)'
+        - 'jwt\.decode\s*\('
+        - 'decode\s*\(\s*token'
+      exclude_patterns:
+        - 'algorithms.*\['
+        - 'algorithm.*RS256'
+        - 'algorithm.*ES256'
+      example_vulnerable: |
+        // Missing algorithms option
+        jwt.verify(token, secret);
+
+        // Using decode instead of verify
+        const payload = jwt.decode(token);
+      example_secure: |
+        jwt.verify(token, secret, { algorithms: ['HS256'] });
+      remediation: "Always specify the algorithms option in jwt.verify() to prevent algorithm confusion attacks."
+
+    - id: AUTH002
+      name: "Missing authentication check"
+      severity: HIGH
+      cvss: 8.0
+      cwe: CWE-306
+      languages: [javascript, typescript]
+      patterns:
+        - 'app\.(get|post|put|delete|patch)\s*\(\s*[''"]/(admin|api|user|account)'
+        - 'router\.(get|post|put|delete|patch)\s*\(\s*[''"]/[^''"]*\s*[''"]\s*,\s*async?\s*\('
+      context_negative:
+        - 'authenticate'
+        - 'authMiddleware'
+        - 'requireAuth'
+        - 'isAuthenticated'
+        - 'protect'
+        - 'auth'
+      example_vulnerable: |
+        app.delete('/api/users/:id', async (req, res) => {
+          await User.deleteOne({ _id: req.params.id });
+        });
+      example_secure: |
+        app.delete('/api/users/:id', authMiddleware, async (req, res) => {
+          await User.deleteOne({ _id: req.params.id });
+        });
+      remediation: "Add authentication middleware to protected routes."
+
+  # ============================================================
+  # MASS ASSIGNMENT
+  # ============================================================
+  mass_assignment:
+    - id: MASS001
+      name: "Direct request body to database"
+      severity: HIGH
+      cvss: 7.5
+      cwe: CWE-915
+      languages: [javascript, typescript]
+      patterns:
+        - '\.create\s*\(\s*req\.body\s*\)'
+        - '\.update\s*\(\s*[^,]+,\s*req\.body\s*\)'
+        - '\.findByIdAndUpdate\s*\(\s*[^,]+,\s*req\.body'
+        - 'Object\.assign\s*\(\s*\w+\s*,\s*req\.body\s*\)'
+        - '\{\s*\.\.\.req\.body\s*\}'
+      example_vulnerable: |
+        const user = await User.create(req.body);
+        // Attacker can set: { isAdmin: true, role: 'superuser' }
+      example_secure: |
+        const { name, email, password } = req.body;
+        const user = await User.create({ name, email, password });
+      remediation: "Explicitly destructure only allowed fields from request body."
+
+  # ============================================================
+  # INSECURE DESERIALIZATION
+  # ============================================================
+  deserialization:
+    - id: DESER001
+      name: "Unsafe deserialization"
+      severity: CRITICAL
+      cvss: 9.8
+      cwe: CWE-502
+      languages: [python, java, php]
+      patterns:
+        - 'pickle\.loads?\s*\('
+        - 'yaml\.load\s*\(\s*[^)]+\s*\)'
+        - 'yaml\.unsafe_load'
+        - 'marshal\.loads?\s*\('
+        - 'ObjectInputStream'
+        - 'unserialize\s*\(\s*\$'
+      exclude_patterns:
+        - 'yaml\.safe_load'
+        - 'Loader=yaml\.SafeLoader'
+      example_vulnerable: |
+        # Python
+        data = pickle.loads(user_input)
+        config = yaml.load(user_yaml)
+
+        // PHP
+        $data = unserialize($_POST['data']);
+      example_secure: |
+        # Python
+        config = yaml.safe_load(user_yaml)
+        data = json.loads(user_input)  # JSON is safe
+      remediation: "Use yaml.safe_load() instead of yaml.load(). Avoid pickle for untrusted data. Use JSON instead."
+
+  # ============================================================
+  # SSRF (Server-Side Request Forgery)
+  # ============================================================
+  ssrf:
+    - id: SSRF001
+      name: "User-controlled URL in server request"
+      severity: HIGH
+      cvss: 8.0
+      cwe: CWE-918
+      owasp: "A10:2021"
+      languages: [javascript, typescript, python]
+      patterns:
+        - 'fetch\s*\(\s*req\.(body|query|params)\.'
+        - 'axios\.(get|post|put|delete)\s*\(\s*req\.'
+        - 'request\s*\(\s*\{\s*url:\s*req\.'
+        - 'urllib\.request\.urlopen\s*\(\s*user'
+        - 'requests\.(get|post)\s*\(\s*user'
+        - 'http\.get\s*\(\s*req\.'
+      example_vulnerable: |
+        const response = await fetch(req.body.url);
+        // Attacker can access: http://169.254.169.254/metadata
+      example_secure: |
+        const allowedDomains = ['api.example.com'];
+        const url = new URL(req.body.url);
+        if (!allowedDomains.includes(url.hostname)) {
+          throw new Error('Invalid URL');
+        }
+        // Also block private IPs
+      remediation: "Validate URLs against allowlist. Block requests to private IP ranges and metadata endpoints."

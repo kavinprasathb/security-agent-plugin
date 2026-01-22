@@ -1,0 +1,604 @@
+# Secure Code Patterns
+# Reference implementations for secure coding practices
+# Use these patterns as templates when fixing vulnerabilities
+
+version: "1.0"
+last_updated: "2024-01-01"
+
+secure_patterns:
+
+  # ============================================================
+  # AUTHENTICATION
+  # ============================================================
+  authentication:
+    password_hashing:
+      javascript:
+        description: "Secure password hashing with bcrypt"
+        code: |
+          const bcrypt = require('bcrypt');
+          const SALT_ROUNDS = 12;
+
+          async function hashPassword(password) {
+            return bcrypt.hash(password, SALT_ROUNDS);
+          }
+
+          async function verifyPassword(password, hash) {
+            return bcrypt.compare(password, hash);
+          }
+        notes:
+          - "Use at least 10 salt rounds, 12+ recommended"
+          - "bcrypt automatically handles salt generation"
+          - "Never store plain text passwords"
+
+      python:
+        description: "Secure password hashing with argon2"
+        code: |
+          from argon2 import PasswordHasher
+          from argon2.exceptions import VerifyMismatchError
+
+          ph = PasswordHasher(
+              time_cost=3,
+              memory_cost=65536,  # 64MB
+              parallelism=4
+          )
+
+          def hash_password(password: str) -> str:
+              return ph.hash(password)
+
+          def verify_password(hash: str, password: str) -> bool:
+              try:
+                  ph.verify(hash, password)
+                  return True
+              except VerifyMismatchError:
+                  return False
+
+    jwt_verification:
+      javascript:
+        description: "Secure JWT verification"
+        code: |
+          const jwt = require('jsonwebtoken');
+
+          const verifyToken = (token) => {
+            try {
+              return jwt.verify(token, process.env.JWT_SECRET, {
+                algorithms: ['HS256'],  // Explicitly specify algorithm
+                issuer: 'your-app',
+                audience: 'your-api',
+                maxAge: '15m'
+              });
+            } catch (error) {
+              return null;
+            }
+          };
+
+          // Middleware
+          const authMiddleware = (req, res, next) => {
+            const authHeader = req.headers.authorization;
+            if (!authHeader?.startsWith('Bearer ')) {
+              return res.status(401).json({ error: 'No token provided' });
+            }
+
+            const token = authHeader.split(' ')[1];
+            const payload = verifyToken(token);
+
+            if (!payload) {
+              return res.status(401).json({ error: 'Invalid token' });
+            }
+
+            req.user = payload;
+            next();
+          };
+
+    session_management:
+      javascript:
+        description: "Secure session configuration"
+        code: |
+          const session = require('express-session');
+          const RedisStore = require('connect-redis').default;
+          const redis = require('redis');
+
+          const redisClient = redis.createClient();
+
+          app.use(session({
+            store: new RedisStore({ client: redisClient }),
+            secret: process.env.SESSION_SECRET,
+            name: '__Host-session',
+            resave: false,
+            saveUninitialized: false,
+            cookie: {
+              secure: process.env.NODE_ENV === 'production',
+              httpOnly: true,
+              sameSite: 'strict',
+              maxAge: 3600000,  // 1 hour
+              path: '/'
+            }
+          }));
+
+          // Regenerate session on login
+          app.post('/login', async (req, res) => {
+            // ... validate credentials ...
+            req.session.regenerate((err) => {
+              req.session.userId = user.id;
+              res.json({ success: true });
+            });
+          });
+
+  # ============================================================
+  # INPUT VALIDATION
+  # ============================================================
+  input_validation:
+    zod_validation:
+      javascript:
+        description: "Runtime validation with Zod"
+        code: |
+          const { z } = require('zod');
+
+          // Define schema
+          const UserSchema = z.object({
+            email: z.string().email().max(255),
+            username: z.string()
+              .min(3, 'Username must be at least 3 characters')
+              .max(30, 'Username must be at most 30 characters')
+              .regex(/^[a-zA-Z0-9_]+$/, 'Username can only contain letters, numbers, and underscores'),
+            password: z.string()
+              .min(8, 'Password must be at least 8 characters')
+              .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+              .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+              .regex(/[0-9]/, 'Password must contain at least one number'),
+            age: z.number().int().min(0).max(150).optional()
+          });
+
+          // Validate in route
+          app.post('/users', (req, res) => {
+            const result = UserSchema.safeParse(req.body);
+
+            if (!result.success) {
+              return res.status(400).json({
+                error: 'Validation failed',
+                details: result.error.flatten()
+              });
+            }
+
+            // result.data is typed and validated
+            createUser(result.data);
+          });
+
+    pydantic_validation:
+      python:
+        description: "Type-safe validation with Pydantic"
+        code: |
+          from pydantic import BaseModel, EmailStr, Field, field_validator
+          from typing import Optional
+          import re
+
+          class UserCreate(BaseModel):
+              email: EmailStr
+              username: str = Field(
+                  ...,
+                  min_length=3,
+                  max_length=30,
+                  pattern=r'^[a-zA-Z0-9_]+$'
+              )
+              password: str = Field(..., min_length=8)
+              age: Optional[int] = Field(None, ge=0, le=150)
+
+              @field_validator('password')
+              @classmethod
+              def password_complexity(cls, v):
+                  if not re.search(r'[A-Z]', v):
+                      raise ValueError('must contain uppercase')
+                  if not re.search(r'[a-z]', v):
+                      raise ValueError('must contain lowercase')
+                  if not re.search(r'[0-9]', v):
+                      raise ValueError('must contain a digit')
+                  return v
+
+          # Usage in FastAPI
+          @app.post('/users')
+          async def create_user(user: UserCreate):
+              # user is validated and typed
+              return await db.create_user(user)
+
+  # ============================================================
+  # DATABASE QUERIES
+  # ============================================================
+  database:
+    parameterized_queries:
+      javascript:
+        description: "Safe parameterized queries"
+        code: |
+          // PostgreSQL with pg
+          const { Pool } = require('pg');
+          const pool = new Pool();
+
+          async function getUserById(id) {
+            const result = await pool.query(
+              'SELECT id, name, email FROM users WHERE id = $1',
+              [id]
+            );
+            return result.rows[0];
+          }
+
+          async function searchUsers(name, limit = 10) {
+            const result = await pool.query(
+              'SELECT id, name FROM users WHERE name ILIKE $1 LIMIT $2',
+              [`%${name}%`, limit]
+            );
+            return result.rows;
+          }
+
+          // Dynamic column ordering (safe)
+          async function getUsers(sortColumn, sortOrder) {
+            const allowedColumns = ['name', 'created_at', 'email'];
+            const allowedOrders = ['ASC', 'DESC'];
+
+            if (!allowedColumns.includes(sortColumn)) {
+              throw new Error('Invalid sort column');
+            }
+            if (!allowedOrders.includes(sortOrder.toUpperCase())) {
+              throw new Error('Invalid sort order');
+            }
+
+            const result = await pool.query(
+              `SELECT * FROM users ORDER BY ${sortColumn} ${sortOrder}`
+            );
+            return result.rows;
+          }
+
+      python:
+        description: "Safe database queries with SQLAlchemy"
+        code: |
+          from sqlalchemy import create_engine, text
+          from sqlalchemy.orm import sessionmaker
+
+          engine = create_engine(DATABASE_URL)
+          Session = sessionmaker(bind=engine)
+
+          def get_user_by_id(user_id: int):
+              with Session() as session:
+                  result = session.execute(
+                      text("SELECT * FROM users WHERE id = :id"),
+                      {"id": user_id}
+                  )
+                  return result.fetchone()
+
+          # ORM style (preferred)
+          def get_user_by_email(email: str):
+              with Session() as session:
+                  return session.query(User).filter(
+                      User.email == email
+                  ).first()
+
+  # ============================================================
+  # API SECURITY
+  # ============================================================
+  api_security:
+    rate_limiting:
+      javascript:
+        description: "Rate limiting with Redis"
+        code: |
+          const rateLimit = require('express-rate-limit');
+          const RedisStore = require('rate-limit-redis');
+          const Redis = require('ioredis');
+
+          const redis = new Redis(process.env.REDIS_URL);
+
+          // General API rate limiter
+          const apiLimiter = rateLimit({
+            store: new RedisStore({
+              sendCommand: (...args) => redis.call(...args)
+            }),
+            windowMs: 60 * 1000,  // 1 minute
+            max: 100,
+            standardHeaders: true,
+            legacyHeaders: false,
+            keyGenerator: (req) => req.ip,
+            handler: (req, res) => {
+              res.status(429).json({
+                error: 'Too many requests',
+                retryAfter: Math.ceil(req.rateLimit.resetTime / 1000)
+              });
+            }
+          });
+
+          // Strict limiter for auth endpoints
+          const authLimiter = rateLimit({
+            store: new RedisStore({
+              sendCommand: (...args) => redis.call(...args)
+            }),
+            windowMs: 15 * 60 * 1000,  // 15 minutes
+            max: 5,
+            skipSuccessfulRequests: true
+          });
+
+          app.use('/api/', apiLimiter);
+          app.use('/auth/login', authLimiter);
+
+    cors_configuration:
+      javascript:
+        description: "Secure CORS setup"
+        code: |
+          const cors = require('cors');
+
+          const allowedOrigins = [
+            'https://app.example.com',
+            'https://admin.example.com'
+          ];
+
+          const corsOptions = {
+            origin: (origin, callback) => {
+              // Allow requests with no origin (mobile apps, curl)
+              if (!origin) return callback(null, true);
+
+              if (allowedOrigins.includes(origin)) {
+                callback(null, true);
+              } else {
+                callback(new Error('CORS not allowed'));
+              }
+            },
+            credentials: true,
+            methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+            allowedHeaders: ['Content-Type', 'Authorization'],
+            exposedHeaders: ['X-RateLimit-Remaining'],
+            maxAge: 86400
+          };
+
+          app.use(cors(corsOptions));
+
+    security_headers:
+      javascript:
+        description: "Security headers with Helmet"
+        code: |
+          const helmet = require('helmet');
+
+          app.use(helmet());
+
+          app.use(helmet.contentSecurityPolicy({
+            directives: {
+              defaultSrc: ["'self'"],
+              scriptSrc: ["'self'"],
+              styleSrc: ["'self'", "'unsafe-inline'"],
+              imgSrc: ["'self'", "data:", "https:"],
+              connectSrc: ["'self'", process.env.API_URL],
+              fontSrc: ["'self'"],
+              objectSrc: ["'none'"],
+              frameSrc: ["'none'"],
+              frameAncestors: ["'none'"],
+              formAction: ["'self'"],
+              upgradeInsecureRequests: []
+            }
+          }));
+
+          app.use(helmet.hsts({
+            maxAge: 31536000,
+            includeSubDomains: true,
+            preload: true
+          }));
+
+  # ============================================================
+  # ENCRYPTION
+  # ============================================================
+  encryption:
+    aes_gcm:
+      javascript:
+        description: "AES-256-GCM encryption"
+        code: |
+          const crypto = require('crypto');
+
+          class Encryptor {
+            constructor(key) {
+              // Key should be 32 bytes for AES-256
+              this.key = Buffer.from(key, 'hex');
+            }
+
+            encrypt(plaintext) {
+              const iv = crypto.randomBytes(16);
+              const cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv);
+
+              let encrypted = cipher.update(plaintext, 'utf8', 'hex');
+              encrypted += cipher.final('hex');
+
+              const authTag = cipher.getAuthTag();
+
+              // Return: iv:authTag:ciphertext
+              return `${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted}`;
+            }
+
+            decrypt(ciphertext) {
+              const [ivHex, authTagHex, encrypted] = ciphertext.split(':');
+
+              const iv = Buffer.from(ivHex, 'hex');
+              const authTag = Buffer.from(authTagHex, 'hex');
+
+              const decipher = crypto.createDecipheriv('aes-256-gcm', this.key, iv);
+              decipher.setAuthTag(authTag);
+
+              let decrypted = decipher.update(encrypted, 'hex', 'utf8');
+              decrypted += decipher.final('utf8');
+
+              return decrypted;
+            }
+          }
+
+          // Generate a secure key
+          const generateKey = () => crypto.randomBytes(32).toString('hex');
+
+      python:
+        description: "AES-256-GCM encryption with cryptography"
+        code: |
+          from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+          import os
+          import base64
+
+          class Encryptor:
+              def __init__(self, key: bytes):
+                  self.aesgcm = AESGCM(key)
+
+              def encrypt(self, plaintext: str) -> str:
+                  nonce = os.urandom(12)
+                  ciphertext = self.aesgcm.encrypt(
+                      nonce,
+                      plaintext.encode(),
+                      None  # associated_data
+                  )
+                  # Return nonce + ciphertext, base64 encoded
+                  return base64.b64encode(nonce + ciphertext).decode()
+
+              def decrypt(self, encrypted: str) -> str:
+                  data = base64.b64decode(encrypted)
+                  nonce = data[:12]
+                  ciphertext = data[12:]
+                  plaintext = self.aesgcm.decrypt(nonce, ciphertext, None)
+                  return plaintext.decode()
+
+          # Generate key
+          key = AESGCM.generate_key(bit_length=256)
+
+  # ============================================================
+  # FILE HANDLING
+  # ============================================================
+  file_handling:
+    safe_path_handling:
+      javascript:
+        description: "Path traversal prevention"
+        code: |
+          const path = require('path');
+          const fs = require('fs').promises;
+
+          const UPLOAD_DIR = path.resolve('/app/uploads');
+
+          async function safeReadFile(filename) {
+            // Resolve the full path
+            const filePath = path.resolve(UPLOAD_DIR, filename);
+
+            // Verify it's within the allowed directory
+            if (!filePath.startsWith(UPLOAD_DIR + path.sep)) {
+              throw new Error('Invalid file path');
+            }
+
+            // Check file exists
+            try {
+              await fs.access(filePath);
+            } catch {
+              throw new Error('File not found');
+            }
+
+            return fs.readFile(filePath);
+          }
+
+          // Express route
+          app.get('/files/:filename', async (req, res) => {
+            try {
+              // Also sanitize filename
+              const filename = path.basename(req.params.filename);
+              const content = await safeReadFile(filename);
+              res.send(content);
+            } catch (error) {
+              res.status(400).json({ error: error.message });
+            }
+          });
+
+    file_upload_validation:
+      javascript:
+        description: "Secure file upload"
+        code: |
+          const multer = require('multer');
+          const path = require('path');
+          const crypto = require('crypto');
+
+          const ALLOWED_TYPES = ['image/jpeg', 'image/png', 'application/pdf'];
+          const MAX_SIZE = 5 * 1024 * 1024; // 5MB
+
+          const storage = multer.diskStorage({
+            destination: '/app/uploads',
+            filename: (req, file, cb) => {
+              // Generate random filename
+              const uniqueName = crypto.randomBytes(16).toString('hex');
+              const ext = path.extname(file.originalname).toLowerCase();
+              cb(null, `${uniqueName}${ext}`);
+            }
+          });
+
+          const upload = multer({
+            storage,
+            limits: {
+              fileSize: MAX_SIZE,
+              files: 1
+            },
+            fileFilter: (req, file, cb) => {
+              // Check MIME type
+              if (!ALLOWED_TYPES.includes(file.mimetype)) {
+                return cb(new Error('Invalid file type'));
+              }
+
+              // Check extension
+              const ext = path.extname(file.originalname).toLowerCase();
+              const allowedExts = ['.jpg', '.jpeg', '.png', '.pdf'];
+              if (!allowedExts.includes(ext)) {
+                return cb(new Error('Invalid file extension'));
+              }
+
+              cb(null, true);
+            }
+          });
+
+  # ============================================================
+  # ERROR HANDLING
+  # ============================================================
+  error_handling:
+    safe_error_responses:
+      javascript:
+        description: "Secure error handling"
+        code: |
+          // Custom error class
+          class AppError extends Error {
+            constructor(message, statusCode, isOperational = true) {
+              super(message);
+              this.statusCode = statusCode;
+              this.isOperational = isOperational;
+            }
+          }
+
+          // Global error handler
+          const errorHandler = (err, req, res, next) => {
+            // Log full error internally
+            console.error({
+              message: err.message,
+              stack: err.stack,
+              requestId: req.id,
+              userId: req.user?.id,
+              path: req.path,
+              method: req.method
+            });
+
+            // Determine status code
+            const statusCode = err.statusCode || 500;
+
+            // Safe response to client
+            const response = {
+              error: statusCode === 500 ? 'Internal server error' : err.message,
+              requestId: req.id
+            };
+
+            // Add validation errors if present
+            if (err.errors) {
+              response.details = err.errors;
+            }
+
+            res.status(statusCode).json(response);
+          };
+
+          app.use(errorHandler);
+
+          // Usage
+          app.get('/users/:id', async (req, res, next) => {
+            try {
+              const user = await User.findById(req.params.id);
+              if (!user) {
+                throw new AppError('User not found', 404);
+              }
+              res.json(user);
+            } catch (error) {
+              next(error);
+            }
+          });

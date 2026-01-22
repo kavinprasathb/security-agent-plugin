@@ -1,0 +1,46 @@
+{
+  "name": "claude-security-agent",
+  "version": "1.0.0",
+  "description": "Security Agent Plugin for Claude Code - vulnerability scanning, secret detection, and secure code templates",
+  "main": "scanner.py",
+  "scripts": {
+    "install": "bash install.sh || powershell -ExecutionPolicy Bypass -File install.ps1",
+    "scan": "python scanner.py",
+    "postinstall": "node scripts/postinstall.js || true"
+  },
+  "bin": {
+    "security-scan": "./scanner.py"
+  },
+  "keywords": [
+    "claude-code",
+    "security",
+    "vulnerability-scanner",
+    "owasp",
+    "secrets-detection",
+    "code-audit",
+    "devsecops"
+  ],
+  "author": "Your Name",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/YOUR_USERNAME/security-agent-plugin.git"
+  },
+  "bugs": {
+    "url": "https://github.com/YOUR_USERNAME/security-agent-plugin/issues"
+  },
+  "homepage": "https://github.com/YOUR_USERNAME/security-agent-plugin#readme",
+  "files": [
+    "knowledge/",
+    "templates/",
+    "scanner.py",
+    "quick-audit.sh",
+    "install.sh",
+    "install.ps1",
+    "CLAUDE.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=14.0.0"
+  }
+}
